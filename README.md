@@ -241,7 +241,7 @@ apps/web — Server Component
 packages/database — Prisma + Neon
     │  rows[]  →  toDomain()  →  Product[]
     ▼
-Next.js renderiza HTML con unstable_cache (TTL 180–3600 s)
+Next.js renderiza HTML desde caché sin TTL (invalidada por tag, ver sección 22)
     ▼
 Respuesta HTML al navegador
 ```
@@ -926,7 +926,8 @@ GET /products?search=yamaha&minPrice=5000000&maxPrice=20000000
 
 | Método | Ruta | Auth | Descripción |
 |---|---|---|---|
-| `GET` | `/health` | Público | Estado del servidor (`{ status: 'ok', uptime }`) |
+| `GET` | `/health` | Público | Estado del proceso (`{ status: 'ok', uptime }`). **No consulta la BD** |
+| `GET` | `/health/db` | Público | `SELECT 1` a Neon. Solo diagnóstico manual, nunca en monitores |
 
 ### Admin (requieren JWT + rol ADMIN)
 
@@ -1426,3 +1427,62 @@ ngrok http 3001
 > curl -X POST http://localhost:3001/admin/payments/reconcile \
 >   -H "Authorization: Bearer <token>"
 > ```
+
+## 22. Consumo de Neon (CU-hours)
+
+Neon cobra por **tiempo de compute encendido × tamaño** (CU-hours), no por número de queries, y suspende el compute tras ~5 min sin ninguna query. Con 100 CU-h gratis al mes (~3,3 al día), basta una query cada pocos minutos para no bajar nunca de 0,25 CU × 24 h = 6 CU-h/día. Meta: **≤ 1,5–2 CU-h/día**.
+
+**Principio rector: la navegación pública no toca la BD.** Solo la despiertan acciones reales: checkout y pedidos, login, escrituras del admin, webhooks y la regeneración posterior a una edición.
+
+### 22.1 Caché pública sin TTL
+
+`apps/web/src/lib/cache.ts` expone `cached(fn, key, tags)` = `React.cache(unstable_cache(fn, [key], { revalidate: false, tags }))`: **nada caduca por tiempo**. Cada entrada se refresca solo cuando alguien invalida su tag. Las páginas públicas llevan `export const revalidate = 86400` únicamente como red de seguridad.
+
+| Tag | Qué datos cachea | Quién lo invalida |
+|---|---|---|
+| `products` | Listados, fichas, relacionados, destacados, showcases, sitemap, buscador | Admin: editar/borrar/restaurar/duplicar producto, descripción estructurada, stock, sync de Optimun. API: venta que deja stock ≤ 1, anulación |
+| `product:<slug>` | Una ficha (`getCachedProductDetail`: producto, descripción, beneficios, categoría) | API (`StorefrontCacheService`) tras pago aprobado, COD o reconciliación |
+| `categories` | Navbar, categorías de la home, metadata de `/catalogo`, showcases, ficha | Admin: `CategoryManager` |
+| `home` | Destacados y showcases | Admin (junto con `products`), sync de stock |
+| `catalog` | Grid del catálogo con filtros | Admin: categorías, sync de stock |
+| `hero` | Banners del carrusel | Admin: `BannerManager` |
+| `motorcycles` | «Buscar por moto» y filtros por moto | Admin: edición de producto |
+| `settings` | Anticipo de contraentrega en las políticas | Admin: `CodDepositForm` |
+| `cities` | Ciudades de Vendelo (selector del checkout) | API: `POST /admin/vendelo/sync-cities` |
+| `search` | Índice en memoria del buscador (nombre, SKU, descripción recortada a 500 caracteres) | Admin: «Refrescar tienda»; sync de stock |
+| `orders` / `orders:<userId>` | Historial de pedidos del cliente (conserva TTL: es una acción con sesión) | Webhook de Vendelo |
+
+**Regla:** toda mutación debe invalidar el tag de lo que cambia; sin TTL, un olvido deja el dato viejo hasta pulsar «Refrescar tienda».
+
+- **Endpoints:** `POST /api/admin/revalidate` (sesión ADMIN) y `POST /api/internal/revalidate` (header `x-internal-secret`, comparación en tiempo constante). Ambos usan `revalidateTag(tag, { expire: 0 })`: la siguiente visita es un miss con datos frescos (`'max'` serviría el dato viejo una vez más).
+- **Botón «Refrescar tienda»** en `/admin/configuracion`: invalida todos los tags. **Obligatorio tras cambios hechos fuera del panel** (scripts de carga, seed, Prisma Studio, SQL).
+- **Destacados sin azar:** el servidor cachea un pool determinístico (12 más recientes con stock, una por categoría) y el navegador elige y baraja 6 (`FeaturedProducts`, `useSyncExternalStore`: semilla 0 en servidor e hidratación, aleatoria en cliente). Sin `ORDER BY RANDOM()`.
+- **Buscador y ciudades** filtran en memoria sobre un índice cacheado (`lib/search-suggest.ts`, `getCachedCities`), sin query por pulsación.
+- **Invalidación desde la API** (`StorefrontCacheService`, best-effort, timeout 5 s, nunca lanza): tras pago aprobado (Wompi y Mercado Pago), pedido COD, reconciliación y anulación. Invalida `product:<slug>`, y el tag global `products` solo si el stock queda ≤ 1 (cambia la tarjeta: «Agotado» o «Última unidad») o si repone stock. El checkout sigue validando el stock real en el servidor, así que un dato viejo en pantalla no permite sobrevender.
+
+### 22.2 Workers bajo Cloud Scheduler
+
+Con `BACKGROUND_JOBS_MODE=scheduler` no hay timers: el reposo de Neon depende de la frecuencia del Scheduler. Un job cada 2 min (como antes) lo mantenía despierto las 24 h.
+
+- Todos los jobs corren **una vez por hora, a la misma hora en punto** (`0 * * * *`), para compartir un solo despertar. `vendelo-wallet` sigue diario a las 08:00.
+- **Kick al encolar** (`QueueKickService`): tras encolar correo o despacho, el propio webhook o pedido procesa las colas dentro de la petición (con `await`, tope 15 s; Cloud Run no da CPU tras responder). La BD ya está despierta en ese punto. El barrido horario solo recoge reintentos, rezagados y filas huérfanas.
+- Los correos usan un claim optimista (`nextRetry`) para que kick y barrido no envíen duplicados.
+- Pagos y envíos llegan por webhook (Wompi, Mercado Pago, Vendelo); `wompi-reconcile` y `shipments` son red de seguridad, por eso pueden ser horarios.
+- Consecuencia: un reintento de correo o de despacho puede tardar hasta 1 h.
+
+### 22.3 Health checks
+
+`GET /health` responde solo con el uptime del proceso (sin BD). `GET /health/db` hace `SELECT 1` y es solo para diagnóstico manual. `PrismaService` ya no hace `$connect()` al arrancar: Prisma conecta en la primera query, así que un arranque en frío de Cloud Run no despierta a Neon.
+
+### 22.4 Qué sigue despertando la BD
+
+Checkout y creación de pedidos, login y registro, `/pedidos` y el historial del cliente, seguimiento de pedido, webhooks (Wompi, Mercado Pago, Vendelo), todo el panel admin (lecturas y escrituras), la regeneración de caché tras una edición o una venta, el primer rastreo después de un deploy o de «Refrescar tienda», y el barrido horario de Scheduler. Los scripts de carga, el seed y Prisma Studio también la despiertan.
+
+### 22.5 Ajustes manuales en Neon (consola, no automatizables desde el repo)
+
+- [ ] Autoscaling con **mínimo y máximo de 0,25 CU**.
+- [ ] **Scale to zero** activado.
+- [ ] Revisar que ningún monitor de uptime ni script externo consulte la BD (apuntar monitores a `/health`, nunca a `/health/db` ni a `/products`).
+- [ ] Actualizar los jobs de Cloud Scheduler a `0 * * * *` (comando en `docs/despliegue-produccion.md`).
+- [ ] Tras los cambios, los scripts de carga o seed y Prisma Studio requieren pulsar «Refrescar tienda».
+- [ ] Medir: anotar el consumo diario antes y a los 3–5 días del despliegue (Billing → Usage).
