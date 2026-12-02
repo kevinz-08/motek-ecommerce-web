@@ -32,7 +32,7 @@
 import { Suspense } from 'react'
 import { notFound } from 'next/navigation'
 import { prisma } from '@motek/database'
-import { getCachedProductBySlug } from '@/lib/cache'
+import { getCachedProductDetail } from '@/lib/cache'
 import { ProductBuyBox } from '@/components/store/ProductBuyBox'
 import { ProductImageGallery } from '@/components/store/ProductImageGallery'
 import { Breadcrumb } from '@/components/store/Breadcrumb'
@@ -48,7 +48,8 @@ import {
 import { Badge } from '@/components/ui'
 import type { Metadata } from 'next'
 
-export const revalidate = 300
+// Red de seguridad: el refresco real es por tag (product:<slug> / products).
+export const revalidate = 86400
 
 export async function generateStaticParams() {
   const products = await prisma.product.findMany({
@@ -64,11 +65,11 @@ interface PageProps {
 
 export async function generateMetadata({ params }: PageProps): Promise<Metadata> {
   const { slug } = await params
-  const result = await getCachedProductBySlug(slug)
-  if (!result.ok) return { title: 'Producto no encontrado' }
+  const detail = await getCachedProductDetail(slug)
+  if (!detail) return { title: 'Producto no encontrado' }
   return {
-    title: result.value.name,
-    description: result.value.description.slice(0, 160),
+    title: detail.product.name,
+    description: detail.product.description.slice(0, 160),
     alternates: { canonical: `/producto/${slug}` },
   }
 }
@@ -83,26 +84,11 @@ function formatCOP(cents: number): string {
 
 export default async function ProductPage({ params }: PageProps) {
   const { slug } = await params
-  const result = await getCachedProductBySlug(slug)
+  const detail = await getCachedProductDetail(slug)
 
-  if (!result.ok) notFound()
+  if (!detail) notFound()
 
-  const product = result.value
-
-  const [freshProduct, structuredDescription, category] = await Promise.all([
-    prisma.product.findUnique({ where: { id: product.id }, select: { description: true } }),
-    prisma.productDescription.findUnique({
-      where: { productId: product.id },
-      include: {
-        benefits: { orderBy: { order: 'asc' } },
-      },
-    }),
-    prisma.category.findUnique({ where: { id: product.categoryId }, select: { name: true, slug: true } }),
-  ])
-  const description =
-    structuredDescription?.generalDescription ||
-    freshProduct?.description ||
-    product.description
+  const { product, description, category } = detail
 
   return (
     <div className="catalog-light min-h-screen c-bg">
@@ -162,7 +148,7 @@ export default async function ProductPage({ params }: PageProps) {
       {/* ── Zona "informarse" — descripción, beneficios, compatibilidad, políticas ── */}
       <ProductInfoSection
         description={description}
-        benefits={structuredDescription?.benefits ?? []}
+        benefits={detail.benefits}
         compatible={product.compatible ?? []}
       />
 

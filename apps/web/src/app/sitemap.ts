@@ -1,5 +1,8 @@
 import type { MetadataRoute } from 'next'
-import { prisma } from '@motek/database'
+import { getCachedSitemapProducts } from '@/lib/cache'
+
+// Red de seguridad: el refresco real es por el tag `products`.
+export const revalidate = 86400
 
 const BASE_URL = process.env.NEXT_PUBLIC_SITE_URL ?? 'https://motek-store.vercel.app'
 
@@ -19,15 +22,11 @@ const STATIC_ROUTES: MetadataRoute.Sitemap = [
 ]
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
-  const products = await prisma.product.findMany({
-    where: { isActive: true, stock: { gt: 0 } },
-    select: { slug: true, updatedAt: true },
-    orderBy: { updatedAt: 'desc' },
-  })
+  const products = await getCachedSitemapProducts()
 
   const productRoutes: MetadataRoute.Sitemap = products.map((p) => ({
     url: `${BASE_URL}/producto/${p.slug}`,
-    lastModified: p.updatedAt,
+    lastModified: new Date(p.updatedAt),
     changeFrequency: 'weekly',
     priority: 0.7,
   }))

@@ -1,30 +1,51 @@
 /**
- * Capa de caché para las páginas públicas de la tienda.
+ * Capa de caché para las páginas públicas de la tienda — SIN TTL.
  *
- * Usa `unstable_cache` de Next.js para cachear queries de Prisma y use cases
- * de dominio. Cada entrada tiene tags para invalidación granular desde el
- * panel admin vía `revalidateTag`.
+ * Principio: la navegación pública NO toca la base de datos (Neon cobra por
+ * tiempo de compute encendido, y un crawler recorriendo la tienda lo mantiene
+ * despierto). Cada lectura pública pasa por `cached()`, que nunca caduca por
+ * tiempo: se refresca únicamente cuando alguien invalida su tag
+ * (`/api/admin/revalidate` desde el panel, `/api/internal/revalidate` desde la
+ * API tras pagos/devoluciones, o el botón «Refrescar tienda»).
  *
- * Tags y su semántica:
- *   products   → cualquier listado o detalle de producto
- *   categories → cualquier listado de categorías
- *   home       → datos específicos de la home (featured products)
- *   catalog    → listados del catálogo (grid con y sin filtros)
- *   hero       → banners del carrusel hero de la home
+ * Consecuencia: toda mutación debe invalidar el tag de lo que cambia. Una
+ * mutación sin invalidación deja datos viejos hasta el próximo refresco manual.
+ * Mapa tag → datos → quién invalida: README, sección «Consumo de Neon».
  *
- * TTLs:
- *   300 s (5 min)   — listados de productos y catálogo (cambian con ventas/stock)
- *   1200 s (20 min) — productos destacados de la home (mismo motivo, ventana más laxa)
- *   3600 s (1 h)    — categorías (cambian raramente)
- *   180 s (3 min)   — grid filtrado (búsquedas con filtros activos)
+ * Tags:
+ *   products        listados y fichas de producto
+ *   product:<slug>  una sola ficha (la invalida la API tras cada venta)
+ *   categories      árbol y datos de categorías
+ *   home            datos específicos de la home
+ *   catalog         listados del catálogo (grid con y sin filtros)
+ *   hero            banners del carrusel hero
+ *   motorcycles     marcas/modelos compatibles
+ *   settings        ajustes públicos (anticipo contraentrega)
+ *   cities          ciudades de Vendelo
+ *   search          índice del buscador
  */
 import { unstable_cache } from 'next/cache'
+import { cache } from 'react'
 import { prisma } from '@/infrastructure/database/prisma-client'
 import { PrismaProductRepository } from '@/infrastructure/repositories/PrismaProductRepository'
-import { ListProducts, GetProductBySlug, type Product } from '@motek/domain'
-import { CACHE_TAGS } from './cache-tags'
+import { ListProducts, type Product } from '@motek/domain'
+import { CACHE_TAGS, productTag } from './cache-tags'
 
-export { CACHE_TAGS }
+export { CACHE_TAGS, productTag }
+
+/**
+ * Envuelve una lectura en `unstable_cache` sin TTL (`revalidate: false`) más
+ * `React.cache` (deduplica dentro de un mismo render). Los argumentos de `fn`
+ * forman parte de la clave. El valor devuelto se serializa a JSON: las fechas
+ * llegan como string.
+ */
+export function cached<A extends unknown[], R>(
+  fn: (...args: A) => Promise<R>,
+  key: string,
+  tags: string[],
+): (...args: A) => Promise<R> {
+  return cache(unstable_cache(fn, [key], { revalidate: false, tags }))
+}
 
 // ── Navegación (navbar, todas las páginas del storefront) ──────────────────────
 
@@ -35,13 +56,8 @@ export type NavCategory = {
   children: { id: string; name: string; slug: string }[]
 }
 
-/**
- * Todas las categorías padre con sus subcategorías, para el nivel inferior del
- * Navbar (fila de categorías + dropdown de cada una). A diferencia de
- * `getCachedHomeCategories` (solo home, recortado a 5), esta trae el árbol
- * completo — se usa en el layout global del storefront.
- */
-export const getCachedNavCategories = unstable_cache(
+/** Árbol completo de categorías para el Navbar (layout global del storefront). */
+export const getCachedNavCategories = cached(
   async (): Promise<NavCategory[]> => {
     const parents = await prisma.category.findMany({
       where: { parentId: null },
@@ -50,8 +66,8 @@ export const getCachedNavCategories = unstable_cache(
     })
     return parents.map((p) => ({ id: p.id, name: p.name, slug: p.slug, children: p.children }))
   },
-  ['nav-categories'],
-  { revalidate: 3600, tags: [CACHE_TAGS.categories] },
+  'nav-categories',
+  [CACHE_TAGS.categories],
 )
 
 // ── Buscar por moto (navbar) ────────────────────────────────────────────────
@@ -61,14 +77,8 @@ export type MotorcycleBrandGroup = {
   models: string[]
 }
 
-/**
- * Marcas y modelos de moto con al menos un producto compatible cargado
- * (`MotorcycleCompatibility`), agrupados para el dropdown "Buscar por moto"
- * del Navbar. Se consulta directo sobre `MotorcycleCompatibility` — no
- * requiere tocar `ListProducts`. Vacío hasta que el admin cargue
- * compatibilidad; en ese caso el dropdown no se renderiza (ver Navbar).
- */
-export const getCachedMotorcycleBrands = unstable_cache(
+/** Marcas y modelos con al menos un producto compatible, para «Buscar por moto». */
+export const getCachedMotorcycleBrands = cached(
   async (): Promise<MotorcycleBrandGroup[]> => {
     const rows = await prisma.motorcycleCompatibility.findMany({
       select: { brand: true, model: true },
@@ -85,8 +95,8 @@ export const getCachedMotorcycleBrands = unstable_cache(
       .map(([brand, models]) => ({ brand, models }))
       .sort((a, b) => a.brand.localeCompare(b.brand))
   },
-  ['motorcycle-brands'],
-  { revalidate: 3600, tags: [CACHE_TAGS.motorcycles] },
+  'motorcycle-brands',
+  [CACHE_TAGS.motorcycles],
 )
 
 // ── Home ──────────────────────────────────────────────────────────────────────
@@ -94,8 +104,8 @@ export const getCachedMotorcycleBrands = unstable_cache(
 /** Cuántas categorías padre se muestran en el grid de categorías de la home. */
 const HOME_CATEGORIES_COUNT = 5
 
-/** Categorías raíz (sin hijos) para el grid "¿Qué estás buscando?" de la home. */
-export const getCachedHomeCategories = unstable_cache(
+/** Categorías raíz para el grid «¿Qué estás buscando?» de la home. */
+export const getCachedHomeCategories = cached(
   async () => {
     return prisma.category.findMany({
       where: { parentId: null },
@@ -103,71 +113,68 @@ export const getCachedHomeCategories = unstable_cache(
       take: HOME_CATEGORIES_COUNT,
     })
   },
-  ['home-categories'],
-  { revalidate: 3600, tags: [CACHE_TAGS.categories] },
+  'home-categories',
+  [CACHE_TAGS.categories],
 )
 
+/** Cuántos destacados muestra la home. */
+export const FEATURED_PRODUCTS_COUNT = 6
+/** Tamaño del pool cacheado del que el navegador elige y baraja los destacados. */
+const FEATURED_POOL_SIZE = 12
+
 /**
- * Productos destacados para la home — uno por categoría distinta, con stock.
- * ORDER BY RANDOM() → rotan cada 20 min (revalidate: 1200). Es también el único
- * mecanismo que sincroniza esta lista con ventas: el webhook de pago que
- * decrementa stock (apps/api) no invalida este tag, así que el TTL es el techo
- * real de cuánto puede tardar un producto vendido en dejar de verse "disponible"
- * en la home. No estirar más sin agregar invalidación real desde el webhook.
+ * Pool de destacados: los más recientes con stock, un producto por categoría
+ * distinta primero. Es DETERMINÍSTICO (sin ORDER BY RANDOM()): el servidor
+ * cachea el pool y el navegador lo baraja (ver FeaturedProducts). Se invalida
+ * con `products`/`home`; la API lo invalida cuando una venta deja un producto
+ * agotado o en su última unidad.
  */
-const FEATURED_PRODUCTS_COUNT = 6
-
-export const getCachedFeaturedProducts = unstable_cache(
-  async () => {
+export const getCachedFeaturedProducts = cached(
+  async (): Promise<Product[]> => {
     const repo = new PrismaProductRepository()
+    const recent = await prisma.product.findMany({
+      where: { stock: { gt: 0 }, isActive: true, deletedAt: null },
+      orderBy: { createdAt: 'desc' },
+      take: 60,
+      select: { id: true, categoryId: true },
+    })
+    if (recent.length === 0) return []
 
-    // Pool aleatorio amplio de donde elegir — se filtra en JS por categoría distinta
-    // en vez de con una segunda query, para no depender de un IN(...) con ids dinámicos.
-    const pool = await prisma.$queryRaw<{ id: string; categoryId: string }[]>`
-      SELECT id, "categoryId" FROM "Product"
-      WHERE stock > 0 AND "isActive" = true AND "deletedAt" IS NULL
-      ORDER BY RANDOM() LIMIT 60
-    `
-    if (pool.length === 0) return []
-
-    // 1 producto por categoría distinta, hasta completar el cupo.
     const seenCategories = new Set<string>()
-    const diverse: typeof pool = []
-    for (const row of pool) {
-      if (diverse.length >= FEATURED_PRODUCTS_COUNT) break
+    const diverse: typeof recent = []
+    for (const row of recent) {
+      if (diverse.length >= FEATURED_POOL_SIZE) break
       if (seenCategories.has(row.categoryId)) continue
       seenCategories.add(row.categoryId)
       diverse.push(row)
     }
-
-    // Si hay menos de FEATURED_PRODUCTS_COUNT categorías con stock disponible, se
-    // completa con el resto del pool (única situación en la que se repite categoría).
-    if (diverse.length < FEATURED_PRODUCTS_COUNT) {
-      const usedIds = new Set(diverse.map((r) => r.id))
-      for (const row of pool) {
-        if (diverse.length >= FEATURED_PRODUCTS_COUNT) break
-        if (usedIds.has(row.id)) continue
+    if (diverse.length < FEATURED_POOL_SIZE) {
+      const used = new Set(diverse.map((r) => r.id))
+      for (const row of recent) {
+        if (diverse.length >= FEATURED_POOL_SIZE) break
+        if (used.has(row.id)) continue
         diverse.push(row)
-        usedIds.add(row.id)
+        used.add(row.id)
       }
     }
 
-    return Promise.all(diverse.map((r) => repo.findById(r.id).then((p) => p!)))
+    const products = await Promise.all(diverse.map((r) => repo.findById(r.id)))
+    return products.filter((p): p is Product => p !== null)
   },
-  ['home-featured-products'],
-  { revalidate: 1200, tags: [CACHE_TAGS.products, CACHE_TAGS.home] },
+  'home-featured-pool',
+  [CACHE_TAGS.products, CACHE_TAGS.home],
 )
 
 /** Banners activos del carrusel hero, en el orden definido desde /admin/banners. */
-export const getCachedHeroBanners = unstable_cache(
+export const getCachedHeroBanners = cached(
   async () => {
     return prisma.heroBanner.findMany({
       where: { isActive: true },
       orderBy: { order: 'asc' },
     })
   },
-  ['home-hero-banners'],
-  { revalidate: 3600, tags: [CACHE_TAGS.hero] },
+  'home-hero-banners',
+  [CACHE_TAGS.hero],
 )
 
 /** Cuántos productos se muestran en cada showcase de categoría de la home. */
@@ -179,13 +186,10 @@ export type CategoryShowcaseData = {
 }
 
 /**
- * Showcase de una categoría padre para la home (título + productos más recientes).
- * Incluye productos de las subcategorías de `slug`, igual que el catálogo. Ordenados
- * por `createdAt desc` — siempre los últimos que el admin haya cargado en esa categoría.
- * `slug` y `limit` forman parte de la clave de caché (Next serializa los argumentos),
- * así que cada combinación categoría+cantidad tiene su propia entrada.
+ * Showcase de una categoría padre para la home (los productos más recientes,
+ * incluyendo subcategorías). `slug` y `limit` forman parte de la clave.
  */
-export const getCachedCategoryShowcase = unstable_cache(
+export const getCachedCategoryShowcase = cached(
   async (slug: string, limit: number = CATEGORY_SHOWCASE_PRODUCTS_COUNT): Promise<CategoryShowcaseData> => {
     const category = await prisma.category.findUnique({ where: { slug } })
     if (!category) return { category: null, products: [] }
@@ -211,8 +215,8 @@ export const getCachedCategoryShowcase = unstable_cache(
       products,
     }
   },
-  ['home-category-showcase'],
-  { revalidate: 300, tags: [CACHE_TAGS.products, CACHE_TAGS.home, CACHE_TAGS.categories] },
+  'home-category-showcase',
+  [CACHE_TAGS.products, CACHE_TAGS.home, CACHE_TAGS.categories],
 )
 
 // ── Catalog grid (parameterized) ──────────────────────────────────────────────
@@ -233,12 +237,8 @@ type ParentCategorySlim = {
   children: Array<{ id: string; name: string; slug: string }>
 }
 
-/**
- * Datos para la vista grid del catálogo (con filtros activos).
- * El parámetro `params` forma parte de la clave de caché — cada combinación
- * única de filtros tiene su propia entrada.
- */
-export const getCachedCatalogGrid = unstable_cache(
+/** Grid del catálogo. Cada combinación de filtros tiene su propia entrada. */
+export const getCachedCatalogGrid = cached(
   async (params: CatalogGridParams) => {
     const repo = new PrismaProductRepository()
     const [result, parentCategories] = await Promise.all([
@@ -251,54 +251,206 @@ export const getCachedCatalogGrid = unstable_cache(
     ])
     return { result, parentCategories }
   },
-  ['catalog-grid'],
-  { revalidate: 180, tags: [CACHE_TAGS.products, CACHE_TAGS.catalog, CACHE_TAGS.categories, CACHE_TAGS.motorcycles] },
+  'catalog-grid',
+  [CACHE_TAGS.products, CACHE_TAGS.catalog, CACHE_TAGS.categories, CACHE_TAGS.motorcycles],
+)
+
+/**
+ * Datos mínimos de una categoría para la metadata de /catalogo
+ * (`generateMetadata` corre en cada hit de crawler: no puede ir a la BD).
+ */
+export const getCachedCategoryMeta = cached(
+  async (slug: string) => {
+    const cat = await prisma.category.findUnique({
+      where: { slug },
+      select: { slug: true, name: true, description: true },
+    })
+    return cat
+  },
+  'category-meta',
+  [CACHE_TAGS.categories],
 )
 
 // ── Product detail ────────────────────────────────────────────────────────────
 
+export type ProductDetail = {
+  product: Product
+  /** Descripción a mostrar: estructurada > columna `description` > la del producto. */
+  description: string
+  benefits: { id: string; descriptionId: string; title: string | null; body: string; order: number }[]
+  category: { name: string; slug: string } | null
+}
+
+/** Marca interna para no cachear slugs inexistentes (los crawlers inventan URLs). */
+class ProductNotFound extends Error {}
+
 /**
- * Detalle de producto por slug.
- * Se invalida con `revalidateTag('products')` cuando cualquier producto es
- * modificado desde el panel admin.
+ * Todo lo que necesita la ficha en UNA entrada de caché: producto, descripción
+ * estructurada, beneficios y categoría. Lleva `product:<slug>` (la invalida la
+ * API tras cada venta) y `products` (la invalida el admin al editar).
+ * Devuelve `null` si el producto no existe — y eso NO se cachea.
  */
-export const getCachedProductBySlug = unstable_cache(
-  async (slug: string) => {
-    const repo = new PrismaProductRepository()
-    return new GetProductBySlug(repo).execute(slug)
-  },
-  ['product-by-slug'],
-  { revalidate: 300, tags: [CACHE_TAGS.products] },
-)
+export async function getCachedProductDetail(slug: string): Promise<ProductDetail | null> {
+  const load = cached(
+    async (s: string): Promise<ProductDetail> => {
+      const repo = new PrismaProductRepository()
+      const product = await repo.findBySlug(s)
+      if (!product || !product.isActive) throw new ProductNotFound(s)
+
+      const [row, structured, category] = await Promise.all([
+        prisma.product.findUnique({ where: { id: product.id }, select: { description: true } }),
+        prisma.productDescription.findUnique({
+          where: { productId: product.id },
+          include: { benefits: { orderBy: { order: 'asc' } } },
+        }),
+        prisma.category.findUnique({ where: { id: product.categoryId }, select: { name: true, slug: true } }),
+      ])
+
+      return {
+        product,
+        description: structured?.generalDescription || row?.description || product.description,
+        benefits: structured?.benefits ?? [],
+        category,
+      }
+    },
+    'product-detail',
+    [CACHE_TAGS.products, CACHE_TAGS.categories, productTag(slug)],
+  )
+  try {
+    return await load(slug)
+  } catch (e) {
+    if (e instanceof ProductNotFound) return null
+    throw e
+  }
+}
 
 // ── Related products ──────────────────────────────────────────────────────────
 
-/**
- * Hasta 4 productos de la misma categoría, excluyendo el producto actual.
- * Usado en la sección "Productos relacionados" al pie de la página de detalle.
- * Los argumentos (categoryId + excludeSlug) forman parte de la clave de caché.
- */
-export const getCachedRelatedProducts = unstable_cache(
+/** Hasta 4 productos de la misma categoría, excluyendo el producto actual. */
+export const getCachedRelatedProducts = cached(
   async (categoryId: string, excludeSlug: string) => {
     const repo = new PrismaProductRepository()
     return repo.findRelatedByCategory(categoryId, excludeSlug)
   },
-  ['related-products'],
-  { revalidate: 300, tags: [CACHE_TAGS.products] },
+  'related-products',
+  [CACHE_TAGS.products],
+)
+
+// ── Sitemap ───────────────────────────────────────────────────────────────────
+
+/** Slugs y fecha de modificación de los productos visibles, para sitemap.xml. */
+export const getCachedSitemapProducts = cached(
+  async () => {
+    return prisma.product.findMany({
+      where: { isActive: true, stock: { gt: 0 } },
+      select: { slug: true, updatedAt: true },
+      orderBy: { updatedAt: 'desc' },
+    })
+  },
+  'sitemap-products',
+  [CACHE_TAGS.products],
 )
 
 // ── Ajustes públicos (políticas) ──────────────────────────────────────────────
 
-/**
- * Anticipo pre-envío de contraentrega en centavos COP (Settings.COD_DEPOSIT_AMOUNT).
- * 0 / sin fila = sin anticipo. Lo leen las políticas legales para mostrar el monto vigente;
- * se invalida con el tag `settings` cuando el admin lo cambia (CodDepositForm).
- */
-export const getCachedCodDepositCents = unstable_cache(
+/** Anticipo pre-envío de contraentrega en centavos COP (`Settings.COD_DEPOSIT_AMOUNT`). */
+export const getCachedCodDepositCents = cached(
   async (): Promise<number> => {
     const row = await prisma.settings.findUnique({ where: { key: 'COD_DEPOSIT_AMOUNT' } })
     return Math.max(0, parseInt(row?.value ?? '0', 10) || 0)
   },
-  ['cod-deposit-cents'],
-  { revalidate: 3600, tags: [CACHE_TAGS.settings] },
+  'cod-deposit-cents',
+  [CACHE_TAGS.settings],
+)
+
+// ── Ciudades de Vendelo (checkout) ────────────────────────────────────────────
+
+export type CityRow = {
+  code: string
+  name: string
+  subdivisionCode: string | null
+  serviceStatus: string | null
+  serviceUnavailableMessage: string | null
+}
+
+/** Catálogo completo de ciudades de Vendelo; el filtrado por texto ocurre en memoria. */
+export const getCachedCities = cached(
+  async (): Promise<CityRow[]> => {
+    return prisma.vendeloCity.findMany({
+      select: {
+        code: true,
+        name: true,
+        subdivisionCode: true,
+        serviceStatus: true,
+        serviceUnavailableMessage: true,
+      },
+      orderBy: { name: 'asc' },
+    }) as Promise<CityRow[]>
+  },
+  'vendelo-cities',
+  [CACHE_TAGS.cities],
+)
+
+// ── Índice del buscador ───────────────────────────────────────────────────────
+
+export type SearchIndexRow = {
+  id: string
+  name: string
+  slug: string
+  price: number
+  image: string | undefined
+  stock: number
+  /** nombre + sku + descripción (recortada) en minúsculas, para `includes`. */
+  hay: { name: string; sku: string; description: string }
+  categoryName: string | null
+  categorySlug: string | null
+  parentCategorySlug: string | null
+}
+
+export type SearchIndex = { rows: SearchIndexRow[]; categorySlugs: string[] }
+
+const SEARCH_DESCRIPTION_CHARS = 500
+
+/**
+ * Índice en memoria de los productos activos para las sugerencias del buscador.
+ * Evita una query por pulsación de tecla. La descripción se recorta a
+ * 500 caracteres para mantener la entrada por debajo del límite de 2 MB de la
+ * caché de datos de Next.
+ */
+export const getCachedSearchIndex = cached(
+  async (): Promise<SearchIndex> => {
+    const [products, categories] = await Promise.all([
+      prisma.product.findMany({
+        where: { isActive: true, deletedAt: null },
+        select: {
+          id: true, name: true, slug: true, price: true, images: true, stock: true,
+          sku: true, description: true,
+          category: { select: { name: true, slug: true, parent: { select: { slug: true } } } },
+        },
+        orderBy: { stock: 'desc' },
+      }),
+      prisma.category.findMany({ select: { slug: true } }),
+    ])
+    return {
+      rows: products.map((p) => ({
+        id: p.id,
+        name: p.name,
+        slug: p.slug,
+        price: p.price,
+        image: p.images[0],
+        stock: p.stock,
+        hay: {
+          name: p.name.toLowerCase(),
+          sku: (p.sku ?? '').toLowerCase(),
+          description: (p.description ?? '').slice(0, SEARCH_DESCRIPTION_CHARS).toLowerCase(),
+        },
+        categoryName: p.category?.name ?? null,
+        categorySlug: p.category?.slug ?? null,
+        parentCategorySlug: p.category?.parent?.slug ?? null,
+      })),
+      categorySlugs: categories.map((c) => c.slug),
+    }
+  },
+  'search-index',
+  [CACHE_TAGS.search, CACHE_TAGS.products, CACHE_TAGS.categories],
 )
