@@ -4,6 +4,8 @@ import { useRef, useState } from 'react'
 import { useSession } from 'next-auth/react'
 import { Upload } from 'lucide-react'
 import { apiClient } from '@/lib/api-client'
+import { revalidateAdminCache } from '@/lib/revalidate'
+import { CACHE_TAGS } from '@/lib/cache-tags'
 import { SyncResultTable } from './SyncResultTable'
 import { Button } from '@/components/ui/Button'
 import { Spinner } from '@/components/ui/Spinner'
@@ -79,6 +81,7 @@ export function SyncForm() {
       return
     }
 
+    await revalidateAdminCache([CACHE_TAGS.products])
     setState({ status: 'applied', report: state.report, appliedCount: res.data.appliedCount })
   }
 

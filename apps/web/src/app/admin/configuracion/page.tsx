@@ -6,6 +6,7 @@ import { ShippingOnlineToggle } from '@/components/admin/ShippingOnlineToggle'
 import { GuestCheckoutToggle } from '@/components/admin/GuestCheckoutToggle'
 import { Card, CardHeader, CardTitle, CardBody } from '@/components/ui/Card'
 import { Badge } from '@/components/ui/Badge'
+import { RefreshStoreCacheButton } from '@/components/admin/RefreshStoreCacheButton'
 
 export default async function AdminConfigPage() {
   const [mpSetting, codSetting, codDepositSetting, shippingOnlineSetting, guestSetting] = await Promise.all([
@@ -158,6 +159,21 @@ export default async function AdminConfigPage() {
               </div>
               <ShippingOnlineToggle enabled={shippingOnlineEnabled} />
             </div>
+          </CardBody>
+        </Card>
+
+        {/* Caché de la tienda */}
+        <Card>
+          <CardHeader>
+            <CardTitle>Caché de la tienda</CardTitle>
+          </CardHeader>
+          <CardBody>
+            <p className="text-[length:var(--text-body-sm)] text-[var(--c-text-3)] mb-4">
+              La tienda pública guarda sus datos en caché y se actualiza sola cuando editas desde
+              este panel o cuando se vende un producto. Si cambiaste datos por fuera (scripts de
+              carga, seed, Prisma Studio o SQL), pulsa aquí para que se reflejen.
+            </p>
+            <RefreshStoreCacheButton />
           </CardBody>
         </Card>
 
