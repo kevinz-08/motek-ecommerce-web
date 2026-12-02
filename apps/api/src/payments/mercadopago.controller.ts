@@ -11,6 +11,8 @@ import { PrismaService } from '../infrastructure/database/prisma.service'
 import { Public } from '../auth/decorators/public.decorator'
 import { EmailQueueService } from '../infrastructure/services/EmailQueueService'
 import { VendeloOrderQueueService } from '../infrastructure/services/VendeloOrderQueueService'
+import { StorefrontCacheService } from '../infrastructure/services/StorefrontCacheService'
+import { QueueKickService } from '../infrastructure/services/QueueKickService'
 import { MpPreferenceDto } from './dto/mp-preference.dto'
 
 @ApiTags('payments')
@@ -26,6 +28,8 @@ export class MercadoPagoController {
     private readonly emailQueue: EmailQueueService,
     private readonly vendeloOrderQueue: VendeloOrderQueueService,
     private readonly prisma: PrismaService,
+    private readonly storefrontCache: StorefrontCacheService,
+    private readonly queueKick: QueueKickService,
   ) {}
 
   /** Crea una preferencia de pago en Mercado Pago y retorna el init_point */
@@ -102,6 +106,8 @@ export class MercadoPagoController {
           await this.vendeloOrderQueue.enqueue(orderId)
         }
       }
+      await this.storefrontCache.revalidateOrderProducts(orderId)
+      await this.queueKick.kick()
     }
 
     return { received: true, stateChanged: result.value.stateChanged }

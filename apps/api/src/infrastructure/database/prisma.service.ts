@@ -18,9 +18,10 @@ export class PrismaService implements OnModuleInit, OnModuleDestroy {
 
   readonly client: PrismaClient = prisma
 
-  async onModuleInit() {
-    await this.client.$connect()
-    this.logger.log('Conexión a PostgreSQL establecida')
+  onModuleInit() {
+    // Sin `$connect()` eager: Prisma conecta en la primera query. Un arranque en frío de
+    // Cloud Run (p. ej. por /health) no debe despertar a Neon.
+    this.logger.log('Cliente Prisma listo (conexión perezosa a PostgreSQL)')
   }
 
   async onModuleDestroy() {

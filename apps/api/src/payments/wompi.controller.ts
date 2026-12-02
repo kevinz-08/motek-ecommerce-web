@@ -11,6 +11,8 @@ import { PrismaService } from '../infrastructure/database/prisma.service'
 import { Public } from '../auth/decorators/public.decorator'
 import { EmailQueueService } from '../infrastructure/services/EmailQueueService'
 import { VendeloOrderQueueService } from '../infrastructure/services/VendeloOrderQueueService'
+import { StorefrontCacheService } from '../infrastructure/services/StorefrontCacheService'
+import { QueueKickService } from '../infrastructure/services/QueueKickService'
 
 @ApiTags('payments')
 @Controller('payments/wompi')
@@ -24,6 +26,8 @@ export class WompiController {
     private readonly emailQueue: EmailQueueService,
     private readonly vendeloOrderQueue: VendeloOrderQueueService,
     private readonly prisma: PrismaService,
+    private readonly storefrontCache: StorefrontCacheService,
+    private readonly queueKick: QueueKickService,
   ) {}
 
   /**
@@ -100,6 +104,10 @@ export class WompiController {
           await this.vendeloOrderQueue.enqueue(orderId)
         }
       }
+      // Stock descontado: invalida la ficha (y listados si queda agotado / última unidad)
+      await this.storefrontCache.revalidateOrderProducts(orderId)
+      // Primer intento de correo y despacho ahora (el barrido horario solo recoge reintentos)
+      await this.queueKick.kick()
     }
 
     this.logger.log(

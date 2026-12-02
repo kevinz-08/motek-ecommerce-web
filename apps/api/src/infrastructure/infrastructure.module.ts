@@ -31,6 +31,8 @@ import { ResendEmailService } from './services/ResendEmailService'
 import { TurnstileService } from './services/TurnstileService'
 import { CloudinaryService } from './services/CloudinaryService'
 import { EmailQueueService } from './services/EmailQueueService'
+import { StorefrontCacheService } from './services/StorefrontCacheService'
+import { QueueKickService } from './services/QueueKickService'
 import { VendeloHttpClient } from './services/VendeloHttpClient'
 import { VendeloService } from './services/VendeloService'
 import { VendeloOrderQueueService } from './services/VendeloOrderQueueService'
@@ -69,6 +71,8 @@ import { ExpiredOrdersCleanupService } from './services/ExpiredOrdersCleanupServ
     VendeloHttpClient,
     VendeloService,
     VendeloOrderQueueService,
+    StorefrontCacheService,
+    QueueKickService,
     LogAlertNotificationService,
     { provide: ALERT_NOTIFICATION_PORT, useClass: LogAlertNotificationService },
     WompiReconciliationService,
@@ -97,6 +101,8 @@ import { ExpiredOrdersCleanupService } from './services/ExpiredOrdersCleanupServ
     VendeloHttpClient,
     VendeloService,
     VendeloOrderQueueService,
+    StorefrontCacheService,
+    QueueKickService,
     // Disparados por Cloud Scheduler vía JobsModule (BACKGROUND_JOBS_MODE=scheduler)
     WompiReconciliationService,
     ExpiredOrdersCleanupService,

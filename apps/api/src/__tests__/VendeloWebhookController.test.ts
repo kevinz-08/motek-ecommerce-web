@@ -1,6 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { StorefrontCacheService } from '../infrastructure/services/StorefrontCacheService'
 import type { IOrderRepository, IShipmentRepository, Shipment, ShipmentStatus } from '@motek/domain'
 import { VendeloWebhookController } from '../vendelo/vendelo-webhook.controller'
+
+vi.mock('@motek/database', () => ({ prisma: { client: {} }, PrismaClient: vi.fn() }))
 
 function makeShipment(status: ShipmentStatus, overrides: Partial<Shipment> = {}): Shipment {
   return {
@@ -25,13 +28,15 @@ function makeRepos(opts: { shipment?: Shipment | null; userId?: string | null; i
     atomicUpdateStatus: vi.fn().mockResolvedValue({ applied: true }),
     updateTrackingDetails: vi.fn().mockResolvedValue(undefined),
   } as unknown as IShipmentRepository
-  return { orderRepo, shipmentRepo, controller: new VendeloWebhookController(orderRepo, shipmentRepo) }
+  const storefrontCache = new StorefrontCacheService({} as never)
+  return { orderRepo, shipmentRepo, controller: new VendeloWebhookController(orderRepo, shipmentRepo, storefrontCache) }
 }
 
 describe('VendeloWebhookController', () => {
   let fetchSpy: ReturnType<typeof vi.spyOn>
 
   beforeEach(() => {
+    process.env['INTERNAL_API_SECRET'] = 'test-secret'
     fetchSpy = vi.spyOn(global, 'fetch').mockResolvedValue(new Response('{}', { status: 200 }))
   })
   afterEach(() => { vi.restoreAllMocks() })
