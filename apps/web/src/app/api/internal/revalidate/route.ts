@@ -1,11 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { revalidateTag } from 'next/cache'
+import { expireTags, parseTags } from '@/lib/revalidate-server'
+import { safeEqual } from '@/lib/safe-compare'
 
 /**
- * Endpoint interno de revalidación de caché.
- * Solo acepta peticiones del API NestJS con el header x-internal-secret correcto.
- * Usado por el webhook controller de Vendelo para invalidar la caché de pedidos
- * cuando cambia el estado de un envío.
+ * Endpoint interno de invalidación del caché público. Solo acepta peticiones
+ * del API NestJS con el header x-internal-secret correcto (comparación en
+ * tiempo constante). La API lo llama tras pagos, pedidos contra entrega,
+ * reconciliaciones y devoluciones (StorefrontCacheService) y tras sincronizar
+ * ciudades de Vendelo.
  *
  * POST /api/internal/revalidate
  * Headers: x-internal-secret: <INTERNAL_API_SECRET>
@@ -15,19 +17,15 @@ export async function POST(req: NextRequest) {
   const secret = req.headers.get('x-internal-secret')
   const expected = process.env['INTERNAL_API_SECRET']
 
-  if (!secret || !expected || secret !== expected) {
+  if (!secret || !expected || !safeEqual(secret, expected)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
-  const body = (await req.json()) as { tags?: unknown }
-  if (!Array.isArray(body.tags) || body.tags.some((t) => typeof t !== 'string')) {
-    return NextResponse.json({ error: 'tags must be a string[]' }, { status: 400 })
+  const tags = parseTags(await req.json().catch(() => null))
+  if (!tags) {
+    return NextResponse.json({ error: 'tags must be a non-empty string[]' }, { status: 400 })
   }
 
-  const tags = body.tags as string[]
-  for (const tag of tags) {
-    revalidateTag(tag, 'max')
-  }
-
+  expireTags(tags)
   return NextResponse.json({ revalidated: tags })
 }

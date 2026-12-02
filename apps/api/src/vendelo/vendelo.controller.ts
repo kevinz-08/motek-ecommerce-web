@@ -15,6 +15,7 @@ import {
   IVendeloShippingPort,
 } from '@motek/domain'
 import { ORDER_REPOSITORY, VENDELO_SHIPPING_PORT } from '../infrastructure/injection-tokens'
+import { StorefrontCacheService } from '../infrastructure/services/StorefrontCacheService'
 import { ShippingAdminService } from './services/shipping-admin.service'
 import { ParseVendeloIdPipe } from './pipes/parse-vendelo-id.pipe'
 import { CreateShipmentsDto } from './dto/create-shipments.dto'
@@ -34,6 +35,7 @@ export class VendeloController {
     private readonly prisma: PrismaService,
     private readonly shippingAdmin: ShippingAdminService,
     private readonly orderQueue: VendeloOrderQueueService,
+    private readonly storefrontCache: StorefrontCacheService,
     @Inject(ORDER_REPOSITORY) private readonly orderRepo: IOrderRepository,
     @Inject(VENDELO_SHIPPING_PORT) private readonly shippingPort: IVendeloShippingPort,
   ) {}
@@ -90,6 +92,8 @@ export class VendeloController {
         skipDuplicates: true,
       })
     })
+
+    await this.storefrontCache.revalidateTags(['cities'])
 
     const suspended = cities.filter((c) => c.service_status === 'SUSPENDED').length
     return { synced: cities.length, suspended }

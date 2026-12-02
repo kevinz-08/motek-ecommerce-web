@@ -8,6 +8,7 @@ import {
   IOrderRepository,
   IShipmentRepository,
 } from '@motek/domain'
+import { StorefrontCacheService } from '../infrastructure/services/StorefrontCacheService'
 import { Public } from '../auth/decorators/public.decorator'
 import { ORDER_REPOSITORY, SHIPMENT_REPOSITORY } from '../infrastructure/injection-tokens'
 import { VendeloWebhookGuard } from './guards/vendelo-webhook.guard'
@@ -27,6 +28,7 @@ export class VendeloWebhookController {
   constructor(
     @Inject(ORDER_REPOSITORY)    private readonly orderRepo: IOrderRepository,
     @Inject(SHIPMENT_REPOSITORY) private readonly shipmentRepo: IShipmentRepository,
+    private readonly storefrontCache: StorefrontCacheService,
   ) {}
 
   /**
@@ -106,9 +108,7 @@ export class VendeloWebhookController {
     // userId null = pedido de invitado: no hay historial cacheado por usuario que
     // invalidar (el comprador consulta por trackingToken, sin caché de sesión).
     if (changed && result.value.userId) {
-      this.revalidateOrdersCache(result.value.userId).catch((e) =>
-        this.logger.warn(`[VendeloWebhook] No se pudo invalidar caché de pedidos: ${e}`),
-      )
+      await this.storefrontCache.revalidateTags([`orders:${result.value.userId}`])
     }
 
     this.logger.log(
@@ -128,22 +128,5 @@ export class VendeloWebhookController {
     if (this.shapesLogged.has(eventKey)) return
     this.shapesLogged.add(eventKey)
     this.logger.log(`[VendeloWebhook] Estructura del evento ${eventKey}: ${describeShape(payload).join(' ')}`)
-  }
-
-  /**
-   * Invalida la caché del historial de pedidos en Next.js.
-   * Usa el tag per-usuario para invalidar solo al cliente afectado — evita
-   * que un webhook de Vendelo descarte la caché de todos los usuarios.
-   * El tag global 'orders' se mantiene para invalidaciones masivas del admin.
-   */
-  private async revalidateOrdersCache(userId: string): Promise<void> {
-    const frontendUrl = process.env['FRONTEND_URL'] ?? 'http://localhost:3000'
-    const secret = process.env['INTERNAL_API_SECRET'] ?? ''
-    await fetch(`${frontendUrl}/api/internal/revalidate`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-internal-secret': secret },
-      body: JSON.stringify({ tags: [`orders:${userId}`] }),
-      signal: AbortSignal.timeout(5000),
-    })
   }
 }

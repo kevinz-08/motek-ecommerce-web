@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { revalidateTag } from 'next/cache'
 import { auth } from '@/lib/auth'
-import { CACHE_TAGS } from '@/lib/cache'
+import { CACHE_TAGS } from '@/lib/cache-tags'
+import { expireTags } from '@/lib/revalidate-server'
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3001'
 
@@ -31,8 +31,11 @@ export async function PATCH(
     return NextResponse.json(data, { status: upstream.status })
   }
 
-  revalidateTag(CACHE_TAGS.products, {})
-
   const data = await upstream.json()
+
+  // El admin edita poco: invalida el tag global (fichas, listados, destacados, buscador).
+  // La invalidación granular por ficha es la de la API tras cada venta.
+  expireTags([CACHE_TAGS.products])
+
   return NextResponse.json(data)
 }

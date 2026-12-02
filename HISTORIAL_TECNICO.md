@@ -1133,3 +1133,29 @@ Para minimizar ese riesgo sin dejar de cumplir lo pedido: la compatibilidad se c
 - `apps/web/src/components/store/PriceTag.tsx` — `relative` en el `<span>` que envuelve el `sr-only`, para que quede contenido dentro de la tarjeta.
 
 **Verificación:** diagnóstico con JS en tiendamotek.com (spans sr-only absolutos con `left` 209…1265 sin ancestro posicionado). Type-check del cambio abajo. **Pendiente:** confirmar en celular tras el despliegue.
+
+## 2026-12-01 — Consumo de Neon: caché pública sin TTL, invalidación por tag y workers de Scheduler horarios
+
+**Problema/Motivo:** Neon cobra por tiempo de compute encendido y el compute solo se suspende tras ~5 min sin queries. Los jobs de Cloud Scheduler a 2 y 10 min, los 11 `unstable_cache` con TTL de 3 a 60 min, las fichas ISR de 5 min con 3 queries sin caché, `generateMetadata` de `/catalogo`, el buscador, las ciudades, `/health` con `SELECT 1` y el `$connect()` al arrancar mantenían la BD despierta las 24 h (estimado ~6 CU-h/día frente a una cuota de ~3,3).
+
+**Cambios:**
+
+- `packages/database/prisma/schema.prisma` y migración `20261201120000_order_user_created_idx` — índice `Order(userId, createdAt)` para el historial de pedidos (solo añade un índice, no toca datos).
+- `apps/web/src/lib/cache.ts` — helper `cached()` sin TTL (`revalidate: false` + `React.cache`); todas las lecturas públicas migradas; nuevos `getCachedProductDetail` (ficha completa en una entrada, con tag `product:<slug>`; el slug inexistente no se cachea), `getCachedCategoryMeta`, `getCachedSitemapProducts`, `getCachedCities`, `getCachedSearchIndex`; destacados sin `ORDER BY RANDOM()` (pool cacheado de 12).
+- `apps/web/src/lib/cache-tags.ts` — tags `cities` y `search`, `productTag()` y `ALL_GLOBAL_TAGS`.
+- `apps/web/src/components/store/FeaturedProducts.tsx` (nuevo) y `home.tsx` — el navegador baraja el pool con `useSyncExternalStore`.
+- `apps/web/src/lib/search-suggest.ts` (nuevo), `api/search/suggestions/route.ts`, `api/vendelo/cities/route.ts` — filtran en memoria sobre índices cacheados. El índice recorta la descripción a 500 caracteres.
+- `producto/[slug]/page.tsx`, `opengraph-image.tsx`, `catalogo/page.tsx`, `sitemap.ts`, home y políticas — usan la caché; `revalidate = 86400` como red de seguridad.
+- `apps/web/src/lib/revalidate-server.ts` y `safe-compare.ts` (nuevos), `api/admin/revalidate`, `api/internal/revalidate`, `admin/products/[id]/stock` — `revalidateTag(tag, { expire: 0 })`, validación de `tags` y comparación del secreto en tiempo constante.
+- `RefreshStoreCacheButton.tsx` (nuevo) y `admin/configuracion/page.tsx` — botón «Refrescar tienda».
+- `SyncForm.tsx` y `ProductDescriptionEditor.tsx` — ahora invalidan `products` (antes los tapaba el TTL).
+- `SessionProvider.tsx` — `refetchInterval={0}` y `refetchOnWindowFocus={false}`.
+- `apps/api/src/infrastructure/services/StorefrontCacheService.ts` (nuevo) — invalida la caché web tras pago aprobado (Wompi y MP), COD, reconciliación, anulación, sync de stock y sync de ciudades. Reemplaza los `fetch` sueltos de `admin-sync` (que apuntaba a `/api/admin/revalidate` y recibía 403) y del webhook de Vendelo.
+- `apps/api/src/infrastructure/services/QueueKickService.ts` (nuevo) — procesa correos y despacho dentro de la petición tras encolar (tope 15 s).
+- `EmailQueueService.ts` — claim optimista por `nextRetry` para evitar duplicados entre kick y barrido.
+- `app.controller.ts` — `/health` sin BD y `/health/db` con `SELECT 1` para diagnóstico manual. `prisma.service.ts` — sin `$connect()` eager. `railway.toml` — healthcheck a `/health`.
+- `docs/despliegue-produccion.md` y `jobs.controller.ts` — jobs de Scheduler a `0 * * * *` (misma hora en punto) y comando para migrarlos.
+- `README.md` — nueva sección 22 «Consumo de Neon» (mapa de caché, qué sigue despertando la BD, checklist de Neon).
+- Tests: `neon-idle.test.ts` y `storefront-cache.test.ts` en la API, pruebas unitarias de web con Vitest (nuevo runner en `apps/web`), y ajuste de los tests de controladores existentes a los servicios nuevos.
+
+**Verificación:** `tsc --noEmit` limpio en `apps/web` y `apps/api`; ESLint sin errores; tests API 342/342 (Vitest) y web 34/34 (Vitest nuevo). Prueba manual con `next dev` contra la BD de desarrollo y el log de queries de Prisma: tras calentar, la segunda navegación de home, catálogo (con y sin categoría), políticas, sitemap, sugerencias del buscador y ciudades generó **0 queries**; la ficha cacheada, 0 (salvo `generateStaticParams`, que en dev corre por visita). `POST /api/internal/revalidate` respondió 401 sin secreto; con `product:<slug>` la ficha se regeneró una sola vez (6 queries) y luego volvió a 0; con `products` y `categories` también se regeneraron. La prueba manual detectó que la ficha creada con `cached()` dentro de una función no se persistía (miss en cada visita): se reescribió con `unstable_cache` por slug en la clave. También detectó que el sitemap y `generateStaticParams` incluían productos con borrado lógico (404): se añadió `deletedAt: null`. **Pendiente (requiere el entorno real):** actualizar los jobs de Cloud Scheduler, configurar Neon (0,25 CU, scale to zero), medir el consumo antes y después y comprobar la segunda navegación sin queries en el log de Prisma o el monitor de Neon. No se aplicó idle-awareness en el modo `interval` (solo desarrollo), no se creó un índice `pg_trgm` para el buscador, y `getOrderHistory` y el dashboard del admin conservan su TTL por ser acciones con sesión.

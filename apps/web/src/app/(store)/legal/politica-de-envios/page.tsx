@@ -300,3 +300,6 @@ export default async function PoliticaDeEnviosPage() {
     </>
   )
 }
+
+// Red de seguridad: el refresco real es por el tag settings.
+export const revalidate = 86400

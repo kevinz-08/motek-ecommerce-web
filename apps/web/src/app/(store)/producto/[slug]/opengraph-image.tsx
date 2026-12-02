@@ -1,5 +1,5 @@
 import { ImageResponse } from 'next/og'
-import { getCachedProductBySlug } from '@/lib/cache'
+import { getCachedProductDetail } from '@/lib/cache'
 
 export const runtime = 'nodejs'
 export const alt = 'Producto — Motek Store'
@@ -63,13 +63,13 @@ const FALLBACK = (
  */
 export default async function OgImage({ params }: Props) {
   const { slug } = await params
-  const result = await getCachedProductBySlug(slug)
+  const detail = await getCachedProductDetail(slug)
 
-  if (!result.ok) {
+  if (!detail) {
     return new ImageResponse(FALLBACK, { width: 1200, height: 630 })
   }
 
-  const product = result.value
+  const product = detail.product
   const imageUrl = product.images[0] ? cloudinaryOgImageUrl(product.images[0]) : null
 
   if (!imageUrl) {

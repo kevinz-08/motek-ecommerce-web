@@ -21,5 +21,11 @@
 import { SessionProvider } from 'next-auth/react'
 
 export function AuthSessionProvider({ children }: { children: React.ReactNode }) {
-  return <SessionProvider>{children}</SessionProvider>
+  // Sesión JWT de larga duración: sin refetch periódico ni al recuperar el foco
+  // (cada refetch es una petición al servidor que puede despertar la BD).
+  return (
+    <SessionProvider refetchInterval={0} refetchOnWindowFocus={false}>
+      {children}
+    </SessionProvider>
+  )
 }

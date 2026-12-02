@@ -34,6 +34,8 @@ import { WompiService } from '../infrastructure/services/WompiService'
 import { ResendEmailService } from '../infrastructure/services/ResendEmailService'
 import { EmailQueueService } from '../infrastructure/services/EmailQueueService'
 import { VendeloOrderQueueService } from '../infrastructure/services/VendeloOrderQueueService'
+import { StorefrontCacheService } from '../infrastructure/services/StorefrontCacheService'
+import { QueueKickService } from '../infrastructure/services/QueueKickService'
 import { PrismaService } from '../infrastructure/database/prisma.service'
 import { ORDER_REPOSITORY } from '../infrastructure/injection-tokens'
 
@@ -103,6 +105,8 @@ async function buildController() {
       { provide: EmailQueueService,        useValue: mockEmailQueue },
       { provide: VendeloOrderQueueService, useValue: mockVendeloQueue },
       { provide: PrismaService,            useValue: mockPrisma },
+      { provide: StorefrontCacheService,   useValue: { revalidateOrderProducts: vi.fn().mockResolvedValue(undefined), revalidateTags: vi.fn() } },
+      { provide: QueueKickService,         useValue: { kick: vi.fn().mockResolvedValue(undefined) } },
     ],
   }).compile()
 

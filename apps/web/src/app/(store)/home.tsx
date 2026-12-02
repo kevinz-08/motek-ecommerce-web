@@ -12,8 +12,8 @@
  *   8. ACEITES — Banner (sin texto) + 6 productos de la categoría Aceites
  *   9. SHOWCASE SISTEMA ELÉCTRICO — 6 productos, mismo diseño que Repuestos
  */
+import { FeaturedProducts } from '@/components/store/FeaturedProducts'
 import Link from 'next/link'
-import { ProductCard } from '@/components/store/ProductCard'
 import { HeroBannerCarousel } from '@/components/store/HeroBannerCarousel'
 import { TrustBadges } from '@/components/store/TrustBadges'
 import { CategoryGrid } from '@/components/store/CategoryGrid'
@@ -22,6 +22,7 @@ import { AccessoriesSpotlight } from '@/components/store/AccessoriesSpotlight'
 import { CategoryBannerShowcase } from '@/components/store/CategoryBannerShowcase'
 import {
   getCachedFeaturedProducts,
+  FEATURED_PRODUCTS_COUNT,
   getCachedHomeCategories,
   getCachedHeroBanners,
   getCachedCategoryShowcase,
@@ -101,13 +102,7 @@ export default async function HomePage() {
                 </svg>
               </Link>
             </div>
-            <div className="flex items-stretch gap-4 md:gap-6 overflow-x-auto scrollbar-hide pb-2">
-              {featuredProducts.map((product, index) => (
-                <div key={product.id} className="shrink-0 w-[45vw] sm:w-[220px] md:w-[240px]">
-                  <ProductCard product={product} priority={index < 2} />
-                </div>
-              ))}
-            </div>
+            <FeaturedProducts pool={featuredProducts} count={FEATURED_PRODUCTS_COUNT} />
             <div className="mt-8 text-center sm:hidden">
               <Link
                 href="/catalogo"

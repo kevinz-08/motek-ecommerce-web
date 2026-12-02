@@ -6,6 +6,9 @@ import { Test } from '@nestjs/testing'
 vi.mock('@motek/database', () => ({ prisma: { client: {} } }))
 
 import { AdminSyncController } from '../admin/admin-sync.controller'
+import { StorefrontCacheService } from '../infrastructure/services/StorefrontCacheService'
+
+vi.mock('@motek/database', () => ({ prisma: { client: {} }, PrismaClient: vi.fn() }))
 import { SyncFileParserService } from '../infrastructure/services/SyncFileParserService'
 import { INVENTORY_REPOSITORY } from '../infrastructure/injection-tokens'
 import type { RawStockRow } from '../infrastructure/services/SyncFileParserService'
@@ -59,6 +62,7 @@ async function buildController(
     providers: [
       { provide: SyncFileParserService,  useValue: parserMock },
       { provide: INVENTORY_REPOSITORY,   useValue: syncRepoMock },
+      { provide: StorefrontCacheService, useValue: { revalidateTags: vi.fn().mockResolvedValue(undefined) } },
     ],
   }).compile()
 

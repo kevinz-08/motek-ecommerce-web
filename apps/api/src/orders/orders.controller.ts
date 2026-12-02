@@ -19,6 +19,8 @@ import { ResendEmailService } from '../infrastructure/services/ResendEmailServic
 import { EmailQueueService } from '../infrastructure/services/EmailQueueService'
 import { VendeloOrderQueueService } from '../infrastructure/services/VendeloOrderQueueService'
 import { PrismaService } from '../infrastructure/database/prisma.service'
+import { StorefrontCacheService } from '../infrastructure/services/StorefrontCacheService'
+import { QueueKickService } from '../infrastructure/services/QueueKickService'
 import { Roles } from '../auth/decorators/roles.decorator'
 import { CurrentUser, JwtUser } from '../auth/decorators/current-user.decorator'
 import { CreateOrderDto } from './dto/create-order.dto'
@@ -48,6 +50,8 @@ export class OrdersController {
     private readonly emailQueue: EmailQueueService,
     private readonly vendeloOrderQueue: VendeloOrderQueueService,
     private readonly prisma: PrismaService,
+    private readonly storefrontCache: StorefrontCacheService,
+    private readonly queueKick: QueueKickService,
   ) {}
 
   @Post()
@@ -146,6 +150,9 @@ export class OrdersController {
       if (result.value.order.deliveryMethod !== 'STORE_PICKUP') {
         await this.vendeloOrderQueue.enqueue(result.value.order.id)
       }
+      // CreateOrder ya descontó el stock del pedido COD
+      await this.storefrontCache.revalidateOrderProducts(result.value.order.id)
+      await this.queueKick.kick()
     } else {
       // Fire-and-forget: nunca bloquea ni falla la respuesta del pedido
       this.emailService
@@ -234,6 +241,10 @@ export class OrdersController {
       this.logger.log(
         `[CancelOrder] orderId=${id} cancelledInVendelo=${result.value.cancelledInVendelo} alreadyCancelled=${result.value.alreadyCancelled}`,
       )
+      // CancelOrder repone stock de pedidos PAID/COD_CONFIRMED: el producto puede volver de «Agotado»
+      if (!result.value.alreadyCancelled) {
+        await this.storefrontCache.revalidateOrderProducts(id, { broad: true })
+      }
       return { success: true, status: dto.status, ...result.value }
     }
 

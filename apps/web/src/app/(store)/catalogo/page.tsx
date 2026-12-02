@@ -13,9 +13,8 @@ import { ProductCard } from '@/components/store/ProductCard'
 import { CatalogThemeWrapper } from '@/components/store/CatalogThemeWrapper'
 import { FilterDrawer } from '@/components/store/FilterDrawer'
 import { Breadcrumb } from '@/components/store/Breadcrumb'
-import { prisma } from '@/infrastructure/database/prisma-client'
 import type { Product } from '@motek/domain'
-import { getCachedCatalogGrid } from '@/lib/cache'
+import { getCachedCatalogGrid, getCachedCategoryMeta } from '@/lib/cache'
 import { EmptyState, Badge, Button } from '@/components/ui'
 import { getPaginationPages } from '@/lib/pagination'
 
@@ -110,7 +109,7 @@ export async function generateMetadata({ searchParams }: PageProps): Promise<Met
   }
 
   if (category) {
-    const cat = await prisma.category.findUnique({ where: { slug: category } })
+    const cat = await getCachedCategoryMeta(category)
     if (cat) {
       return {
         title: cat.name,

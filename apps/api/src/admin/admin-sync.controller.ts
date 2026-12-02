@@ -1,3 +1,4 @@
+import { StorefrontCacheService } from '../infrastructure/services/StorefrontCacheService'
 import {
   BadRequestException,
   Body,
@@ -40,6 +41,7 @@ export class AdminSyncController {
   constructor(
     @Inject(INVENTORY_REPOSITORY) private readonly syncRepo: IStockSyncRepository,
     private readonly parser: SyncFileParserService,
+    private readonly storefrontCache: StorefrontCacheService,
   ) {}
 
   /**
@@ -109,33 +111,8 @@ export class AdminSyncController {
       )
     }
 
-    this.invalidateProductCache()
+    await this.storefrontCache.revalidateTags(['products', 'catalog', 'home', 'search'])
 
     return { appliedCount: dto.updates.length }
-  }
-
-  // ── Private ─────────────────────────────────────────────────────────────────
-
-  private invalidateProductCache(): void {
-    const frontendUrl = process.env['FRONTEND_URL'] ?? 'http://localhost:3000'
-    const secret = process.env['INTERNAL_API_SECRET']
-
-    if (!secret) {
-      this.logger.warn('INTERNAL_API_SECRET no configurado — cache no invalidado tras sync')
-      return
-    }
-
-    fetch(`${frontendUrl}/api/admin/revalidate`, {
-      method:  'POST',
-      headers: {
-        'Content-Type':      'application/json',
-        'x-internal-secret': secret,
-      },
-      body: JSON.stringify({ tags: ['products', 'catalog', 'home'] }),
-    }).catch((e: unknown) => {
-      this.logger.warn(
-        `Revalidación de caché fallida (best-effort): ${e instanceof Error ? e.message : String(e)}`,
-      )
-    })
   }
 }

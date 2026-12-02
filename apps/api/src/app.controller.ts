@@ -12,9 +12,17 @@ export class AppController {
   @Get('health')
   @Public()
   @SkipThrottle()
-  @ApiOperation({ summary: 'Health check — verifica que el proceso y la DB estén operativos' })
-  async health() {
-    // If this throws, the exception bubbles to HttpExceptionFilter → 500 to Railway
+  @ApiOperation({ summary: 'Health check — solo estado del proceso (NO consulta la BD, para que Neon pueda dormir)' })
+  health() {
+    return { status: 'ok', uptime: process.uptime() }
+  }
+
+  @Get('health/db')
+  @Public()
+  @SkipThrottle()
+  @ApiOperation({ summary: 'Diagnóstico manual — SELECT 1 contra la BD. No usar en monitores de uptime ni probes.' })
+  async healthDb() {
+    // Si lanza, la excepción llega al HttpExceptionFilter → 500
     await this.prisma.client.$queryRaw`SELECT 1`
     return { status: 'ok', db: 'ok', uptime: process.uptime() }
   }

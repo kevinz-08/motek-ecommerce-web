@@ -3,6 +3,7 @@ import { ConfirmPayment, IOrderRepository } from '@motek/domain'
 import { ORDER_REPOSITORY } from '../injection-tokens'
 import { WompiService } from './WompiService'
 import { PrismaService } from '../database/prisma.service'
+import { StorefrontCacheService } from './StorefrontCacheService'
 import { intervalJobsEnabled } from '../../jobs/background-jobs.config'
 
 /** Intervalo entre cada ciclo de reconciliación: 15 minutos */
@@ -36,6 +37,7 @@ export class WompiReconciliationService implements OnModuleInit, OnModuleDestroy
     @Inject(ORDER_REPOSITORY) private readonly orderRepo: IOrderRepository,
     private readonly wompiService: WompiService,
     private readonly prisma: PrismaService,
+    private readonly storefrontCache: StorefrontCacheService,
   ) {}
 
   onModuleInit(): void {
@@ -99,6 +101,9 @@ export class WompiReconciliationService implements OnModuleInit, OnModuleDestroy
           this.logger.log(
             `[Reconciliación] pedido=${order.id} reconciliado status=${paymentStatus} stateChanged=${result.value.stateChanged}`,
           )
+          if (paymentStatus === 'APPROVED' && result.value.stateChanged) {
+            await this.storefrontCache.revalidateOrderProducts(order.id)
+          }
         } else {
           this.logger.error(
             `[Reconciliación] pedido=${order.id} ConfirmPayment error=${result.error.code}`,

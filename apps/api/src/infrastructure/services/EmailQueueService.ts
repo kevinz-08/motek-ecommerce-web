@@ -5,6 +5,8 @@ import { ResendEmailService } from './ResendEmailService'
 import { intervalJobsEnabled } from '../../jobs/background-jobs.config'
 
 const PROCESS_INTERVAL_MS = 2 * 60 * 1000 // cada 2 minutos
+/** Ventana durante la que una fila reclamada no la toma otro proceso. */
+const CLAIM_LEASE_MS = 5 * 60 * 1000
 const MAX_ATTEMPTS = 3
 const BACKOFF_SECONDS = [5, 30, 120] // por intento fallido
 
@@ -49,6 +51,15 @@ export class EmailQueueService implements OnModuleInit, OnModuleDestroy {
     this.logger.log(`[EmailQueue] Procesando ${pending.length} email(s) pendiente(s)`)
 
     for (const item of pending) {
+      // Claim optimista (kick tras encolar + barrido horario pueden coincidir): solo avanza
+      // quien logra mover `nextRetry` desde el valor leído; una instancia caída suelta el claim
+      // sola cuando vence la ventana y el barrido lo reintenta.
+      const claimed = await this.prisma.client.emailQueue.updateMany({
+        where: { id: item.id, status: 'PENDING', nextRetry: item.nextRetry },
+        data: { nextRetry: new Date(Date.now() + CLAIM_LEASE_MS) },
+      })
+      if (claimed.count === 0) continue
+
       try {
         const order = await this.prisma.client.order.findUnique({
           where: { id: item.orderId },

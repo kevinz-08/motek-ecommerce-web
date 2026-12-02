@@ -45,6 +45,8 @@ import { ResendEmailService } from '../infrastructure/services/ResendEmailServic
 import { PrismaService } from '../infrastructure/database/prisma.service'
 import { EmailQueueService } from '../infrastructure/services/EmailQueueService'
 import { VendeloOrderQueueService } from '../infrastructure/services/VendeloOrderQueueService'
+import { StorefrontCacheService } from '../infrastructure/services/StorefrontCacheService'
+import { QueueKickService } from '../infrastructure/services/QueueKickService'
 import {
   ORDER_REPOSITORY,
   PRODUCT_REPOSITORY,
@@ -136,6 +138,8 @@ async function buildController() {
       { provide: PrismaService, useValue: { client: mockPrismaClient } },
       { provide: EmailQueueService, useValue: mockEmailQueue },
       { provide: VendeloOrderQueueService, useValue: mockVendeloOrderQueue },
+      { provide: StorefrontCacheService, useValue: { revalidateOrderProducts: vi.fn().mockResolvedValue(undefined), revalidateTags: vi.fn() } },
+      { provide: QueueKickService, useValue: { kick: vi.fn().mockResolvedValue(undefined) } },
     ],
   }).compile()
 
