@@ -346,6 +346,9 @@ model Order {
   @@index([contactEmail, createdAt])
   /// Resolución del pedido desde webhooks de Vendelo que no traen external_order_id
   @@index([vendeloOrderId])
+  /// Historial de pedidos del cliente (getOrderHistory / findByUserId): igualdad por
+  /// userId y orden por createdAt desc. Postgres no indexa FKs automáticamente.
+  @@index([userId, createdAt])
 }
 
 /// Comprador que compró sin registrarse (guest checkout).
