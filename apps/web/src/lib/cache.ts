@@ -284,40 +284,46 @@ export type ProductDetail = {
 /** Marca interna para no cachear slugs inexistentes (los crawlers inventan URLs). */
 class ProductNotFound extends Error {}
 
+async function loadProductDetail(slug: string): Promise<ProductDetail> {
+  const repo = new PrismaProductRepository()
+  const product = await repo.findBySlug(slug)
+  if (!product || !product.isActive) throw new ProductNotFound(slug)
+
+  const [row, structured, category] = await Promise.all([
+    prisma.product.findUnique({ where: { id: product.id }, select: { description: true } }),
+    prisma.productDescription.findUnique({
+      where: { productId: product.id },
+      include: { benefits: { orderBy: { order: 'asc' } } },
+    }),
+    prisma.category.findUnique({ where: { id: product.categoryId }, select: { name: true, slug: true } }),
+  ])
+
+  return {
+    product,
+    description: structured?.generalDescription || row?.description || product.description,
+    benefits: structured?.benefits ?? [],
+    category,
+  }
+}
+
+/** Una entrada de caché por slug: el slug va en la clave y en el tag `product:<slug>`. */
+const cachedProductDetail = cache((slug: string) =>
+  unstable_cache(() => loadProductDetail(slug), ['product-detail', slug], {
+    revalidate: false,
+    tags: [CACHE_TAGS.products, CACHE_TAGS.categories, productTag(slug)],
+  })(),
+)
+
 /**
  * Todo lo que necesita la ficha en UNA entrada de caché: producto, descripción
  * estructurada, beneficios y categoría. Lleva `product:<slug>` (la invalida la
  * API tras cada venta) y `products` (la invalida el admin al editar).
- * Devuelve `null` si el producto no existe — y eso NO se cachea.
+ * Devuelve `null` si el producto no existe — y eso NO se cachea (la excepción
+ * interna evita guardar un 404 por cada URL que invente un crawler).
  */
 export async function getCachedProductDetail(slug: string): Promise<ProductDetail | null> {
-  const load = cached(
-    async (s: string): Promise<ProductDetail> => {
-      const repo = new PrismaProductRepository()
-      const product = await repo.findBySlug(s)
-      if (!product || !product.isActive) throw new ProductNotFound(s)
-
-      const [row, structured, category] = await Promise.all([
-        prisma.product.findUnique({ where: { id: product.id }, select: { description: true } }),
-        prisma.productDescription.findUnique({
-          where: { productId: product.id },
-          include: { benefits: { orderBy: { order: 'asc' } } },
-        }),
-        prisma.category.findUnique({ where: { id: product.categoryId }, select: { name: true, slug: true } }),
-      ])
-
-      return {
-        product,
-        description: structured?.generalDescription || row?.description || product.description,
-        benefits: structured?.benefits ?? [],
-        category,
-      }
-    },
-    'product-detail',
-    [CACHE_TAGS.products, CACHE_TAGS.categories, productTag(slug)],
-  )
   try {
-    return await load(slug)
+    return await cachedProductDetail(slug)
   } catch (e) {
     if (e instanceof ProductNotFound) return null
     throw e
@@ -342,7 +348,7 @@ export const getCachedRelatedProducts = cached(
 export const getCachedSitemapProducts = cached(
   async () => {
     return prisma.product.findMany({
-      where: { isActive: true, stock: { gt: 0 } },
+      where: { isActive: true, stock: { gt: 0 }, deletedAt: null },
       select: { slug: true, updatedAt: true },
       orderBy: { updatedAt: 'desc' },
     })

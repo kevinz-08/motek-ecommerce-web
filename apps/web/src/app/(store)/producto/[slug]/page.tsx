@@ -53,7 +53,7 @@ export const revalidate = 86400
 
 export async function generateStaticParams() {
   const products = await prisma.product.findMany({
-    where: { isActive: true, stock: { gt: 0 } },
+    where: { isActive: true, stock: { gt: 0 }, deletedAt: null },
     select: { slug: true },
   })
   return products.map((p) => ({ slug: p.slug }))
