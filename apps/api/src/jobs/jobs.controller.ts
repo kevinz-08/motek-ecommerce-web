@@ -14,16 +14,21 @@ import { CronSecretGuard } from './cron-secret.guard'
 
 /**
  * Tareas que Cloud Scheduler dispara con `POST /internal/jobs/:job`.
- * Frecuencia sugerida (ver docs/despliegue-produccion.md):
+ * Frecuencia (ver docs/despliegue-produccion.md). TODAS son barridos horarios alineados
+ * a la misma hora en punto: Neon se suspende tras ~5 min sin queries, así que cualquier
+ * tarea más frecuente lo mantendría encendido las 24 h. El primer intento de correos y
+ * despacho NO espera al barrido: lo hace QueueKickService al encolar; el barrido solo
+ * recoge reintentos, rezagados y filas huérfanas. Los pagos y envíos llegan por webhook;
+ * wompi-reconcile y shipments son la red de seguridad.
  *
- * | job              | cada    | qué hace                                            |
- * |------------------|---------|-----------------------------------------------------|
- * | vendelo-orders   | 2 min   | envía a Vendelo los pedidos pagados en cola         |
- * | emails           | 2 min   | envía los correos de confirmación en cola           |
- * | shipments        | 10 min  | sincroniza el estado de los envíos (polling en lote) |
- * | wompi-reconcile  | 15 min  | confirma pagos de Wompi cuyo webhook no llegó       |
- * | expired-orders   | 1 h     | cancela pedidos PENDING de más de 2 h               |
- * | vendelo-wallet   | 1 día   | alerta si el saldo de la billetera Vendelo es bajo  |
+ * | job              | cada          | qué hace                                            |
+ * |------------------|---------------|-----------------------------------------------------|
+ * | vendelo-orders   | 1 h (:00)     | reintenta el envío a Vendelo de pedidos en cola     |
+ * | emails           | 1 h (:00)     | reintenta los correos de confirmación en cola       |
+ * | shipments        | 1 h (:00)     | sincroniza el estado de los envíos (polling en lote) |
+ * | wompi-reconcile  | 1 h (:00)     | confirma pagos de Wompi cuyo webhook no llegó       |
+ * | expired-orders   | 1 h (:00)     | cancela pedidos PENDING de más de 2 h               |
+ * | vendelo-wallet   | 1 día (08:00) | alerta si el saldo de la billetera Vendelo es bajo  |
  */
 export const JOB_NAMES = [
   'vendelo-orders',

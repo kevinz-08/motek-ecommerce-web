@@ -4,7 +4,7 @@ buildCommand = "pnpm install --frozen-lockfile && pnpm --filter @motek/database 
 
 [deploy]
 startCommand = "node apps/api/dist/main.js"
-healthcheckPath = "/products"
+healthcheckPath = "/health"
 healthcheckTimeout = 60
 restartPolicyType = "on_failure"
 restartPolicyMaxRetries = 3

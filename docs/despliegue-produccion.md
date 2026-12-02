@@ -110,20 +110,21 @@ REGION=us-east5
        --uri="$URL/internal/jobs/$3" --http-method=POST \
        --headers="x-cron-secret=$CRON,Content-Type=application/json" --message-body='{}'        --attempt-deadline=300s --max-retry-attempts=2
    }
-   crear vendelo-orders  "*/2 * * * *"  vendelo-orders
-   crear emails          "*/2 * * * *"  emails
-   crear shipments       "*/10 * * * *" shipments
-   crear wompi-reconcile "*/15 * * * *" wompi-reconcile
+   # Todo a la misma hora en punto: comparten un solo despertar de Neon (README, «Consumo de Neon»)
+   crear vendelo-orders  "0 * * * *"    vendelo-orders
+   crear emails          "0 * * * *"    emails
+   crear shipments       "0 * * * *"    shipments
+   crear wompi-reconcile "0 * * * *"    wompi-reconcile
    crear expired-orders  "0 * * * *"    expired-orders
    crear vendelo-wallet  "0 8 * * *"    vendelo-wallet
    ```
 
    | Tarea | Cada | Qué hace |
    |---|---|---|
-   | `vendelo-orders` | 2 min | Envía a Vendelo los pedidos pagados |
-   | `emails` | 2 min | Envía los correos de confirmación |
-   | `shipments` | 10 min | Sincroniza el estado de los envíos |
-   | `wompi-reconcile` | 15 min | Confirma pagos cuyo webhook de Wompi no llegó |
+   | `vendelo-orders` | 1 h | Reintenta el envío a Vendelo (el primer intento lo hace el kick al encolar) |
+   | `emails` | 1 h | Reintenta correos (el primer intento lo hace el kick al encolar) |
+   | `shipments` | 1 h | Sincroniza el estado de los envíos (vía principal: webhook de Vendelo) |
+   | `wompi-reconcile` | 1 h | Confirma pagos cuyo webhook de Wompi no llegó |
    | `expired-orders` | 1 h | Cancela pedidos sin pagar de más de 2 h |
    | `vendelo-wallet` | 8:00 diario | Alerta si el saldo de Vendelo está bajo |
 
@@ -170,3 +171,11 @@ REGION=us-east5
 - `TURNSTILE_SECRET_KEY` antes de activar el checkout de invitado.
 - Migrar Vendelo a OAuth cuando soporte entregue el refresh token (`docs/vendelo-activacion.md`).
 - Automatizar el deploy en `ci.yml` (hoy es manual).
+
+### Migrar un Scheduler ya creado a barrido horario
+
+```bash
+for j in vendelo-orders emails shipments wompi-reconcile expired-orders; do
+  gcloud scheduler jobs update http "motek-$j" $G --location=us-east1 --schedule="0 * * * *"
+done
+```
